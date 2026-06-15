@@ -1,0 +1,59 @@
+Algorithm Sentinal V4
+
+ALGORITHM SentinelEngine.process(transaction T) -> FraudDecision
+
+ // ── Phase 0: Watchlist hard-fail (pre-everything) ──────────
+ SET (wl_hit, wl_reason) = WatchlistChecker.check(T)
+ IF wl_hit THEN
+ 	BlockManager.set(T.user_id, HARD_BLOCK)
+ 	RETURN FraudDecision(action=HARD_BLOCK, score=999, reason=wl_reason)
+ END IF
+
+ // ── Phase 1: Block pre-check ─────────────────────────────────
+ SET (blocked, block_type) = BlockManager.is_blocked(T.user_id)
+ IF blocked THEN
+ RETURN FraudDecision(action=block_type, 
+END IF
+
+// ── Phase 2: Register in network graph ───────────────────────
+ NetworkGraph.register(T) // device, IP, Aadhaar, PAN, mobile links
+
+ // ── Phase 3: Rule evaluation ─────────────────────────────────
+ SET evaluation = RuleEvaluator.evaluate(T)
+ // evaluation contains: rules_fired[], raw_score, combo_bonus,
+ // total_score, critical_count, high_count
+
+ // ── Phase 4: Rolling window accumulation ─────────────────────
+ WindowAccumulator.add_event(T.user_id, evaluation.total_score, T.timestamp)
+ SET windows = WindowAccumulator.get_windows(T.user_id, T.timestamp)
+ // windows: burst(1m), short(15m), medium(1h), long(24h), weekly(7d)
+ // effective = weighted composite score across all windows
+
+ // ── Phase 5: Behavioral + graph boost ────────────────────────
+ SET profile = BehavioralProfiler.get(T.user_id)
+ SET anomaly = BehavioralProfiler.compute_anomaly(T, profile) // 0.0 - 1.0
+ SET graph_risk = NetworkGraph.compute_risk(T) // 0.0 - 1.0
+ SET anomaly_boost = FLOOR(anomaly * 50)
+ SET graph_boost = FLOOR(graph_risk * 40)
+ SET adjusted_score = windows.effective + anomaly_boost + graph_boost
+
+ // ── Phase 6: LLM gate (cost-optimised) ───────────────────────
+ SET llm_result = LLMGate.confirm(T, evaluation, windows,
+ profile, anomaly, graph_risk, adjusted_score)
+
+ // ── Phase 7: Final decision ───────────────────────────────────
+ SET (action, risk) = DecisionEngine.decide(adjusted_score, evaluation, llm_result)
+
+ // ── Phase 8: Apply block if warranted ────────────────────────
+ IF action == SOFT_BLOCK THEN
+ BlockManager.set(T.user_id, SOFT_BLOCK, lift_at = now + 1800s)
+ ELIF action == HARD_BLOCK THEN
+ BlockManager.set(T.user_id, HARD_BLOCK)
+ END IF
+
+ ── Phase 9: Update behavioral profile ───────────────────────
+ BehavioralProfiler.update(T.user_id, T, adjusted_score)
+ RETURN FraudDecision(action, risk, adjusted_score, rules_fired,
+ combo_descriptions, anomaly, graph_risk,
+llm_result, audit_trail)
+END ALGORITHM
