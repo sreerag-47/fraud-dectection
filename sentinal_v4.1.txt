@@ -1,21 +1,21 @@
-Algorithm Sentinal V4
+Algorithm Sentinal V4.1
 
 ALGORITHM SentinelEngine.process(transaction T) -> FraudDecision
 
  // ── Phase 0: Watchlist hard-fail (pre-everything) ──────────
  SET (wl_hit, wl_reason) = WatchlistChecker.check(T)
  IF wl_hit THEN
- 	BlockManager.set(T.user_id, HARD_BLOCK)
- 	RETURN FraudDecision(action=HARD_BLOCK, score=999, reason=wl_reason)
+   BlockManager.set(T.user_id, HARD_BLOCK)
+   RETURN FraudDecision(action=HARD_BLOCK, score=999, reason=wl_reason)
  END IF
 
  // ── Phase 1: Block pre-check ─────────────────────────────────
  SET (blocked, block_type) = BlockManager.is_blocked(T.user_id)
  IF blocked THEN
- RETURN FraudDecision(action=block_type, 
-END IF
+   RETURN FraudDecision(action=block_type, score=999)
+ END IF
 
-// ── Phase 2: Register in network graph ───────────────────────
+ // ── Phase 2: Register in network graph ───────────────────────
  NetworkGraph.register(T) // device, IP, Aadhaar, PAN, mobile links
 
  // ── Phase 3: Rule evaluation ─────────────────────────────────
@@ -30,30 +30,74 @@ END IF
  // effective = weighted composite score across all windows
 
  // ── Phase 5: Behavioral + graph boost ────────────────────────
- SET profile = BehavioralProfiler.get(T.user_id)
- SET anomaly = BehavioralProfiler.compute_anomaly(T, profile) // 0.0 - 1.0
- SET graph_risk = NetworkGraph.compute_risk(T) // 0.0 - 1.0
+ SET profile   = BehavioralProfiler.get(T.user_id)
+
+ // ── [COLD START FIX] Profile resolution ──────────────────────
+ // Replaces naive early-exit (IF last_updated==0 RETURN 0.0)
+ // Classifies user into tier and builds appropriate baseline
+ SET tier      = ProfileClassifier.classify(profile, T)
+ // tier.tier: COLD | THIN | STALE | WARM
+ // tier.blend_weight: 0.0 (full peer) → 1.0 (full EMA)
+ // tier.decay_factor: only set for STALE tier
+
+ SET resolved  = ColdStartResolver.resolve(tier, profile, T)
+ // resolved.profile: peer | blended | decayed_ema | full EMA
+ // resolved.source:  'peer' | 'blended' | 'decayed_ema' | 'ema'
+ // ─────────────────────────────────────────────────────────────
+
+ SET anomaly   = BehavioralProfiler.compute_anomaly(T, resolved.profile)
+ // compute_anomaly now always has a meaningful profile to score against
+ // applies confidence scaling internally: scaled = raw × get_confidence_scale(tier)
+ // COLD → ×0.70 | THIN → ×0.70–1.00 | STALE → ×0.70–1.00 | WARM → ×1.00
+
+ SET graph_risk    = NetworkGraph.compute_risk(T)      // 0.0 - 1.0
  SET anomaly_boost = FLOOR(anomaly * 50)
- SET graph_boost = FLOOR(graph_risk * 40)
+ // COLD user max boost: FLOOR(1.0 × 0.70 × 50) = 35 pts (was always 0)
+ // WARM user max boost: FLOOR(1.0 × 1.00 × 50) = 50 pts (unchanged)
+
+ SET graph_boost   = FLOOR(graph_risk * 40)
  SET adjusted_score = windows.effective + anomaly_boost + graph_boost
 
  // ── Phase 6: LLM gate (cost-optimised) ───────────────────────
  SET llm_result = LLMGate.confirm(T, evaluation, windows,
- profile, anomaly, graph_risk, adjusted_score)
+                    resolved.profile, anomaly, graph_risk, adjusted_score)
+ // adjusted_score now correctly reflects behavioral anomaly for all users
+ // grey zone (100–220) more accurately populated for new/dormant users
 
  // ── Phase 7: Final decision ───────────────────────────────────
  SET (action, risk) = DecisionEngine.decide(adjusted_score, evaluation, llm_result)
 
  // ── Phase 8: Apply block if warranted ────────────────────────
  IF action == SOFT_BLOCK THEN
- BlockManager.set(T.user_id, SOFT_BLOCK, lift_at = now + 1800s)
+   BlockManager.set(T.user_id, SOFT_BLOCK, lift_at = now + 1800s)
  ELIF action == HARD_BLOCK THEN
- BlockManager.set(T.user_id, HARD_BLOCK)
+   BlockManager.set(T.user_id, HARD_BLOCK)
  END IF
 
- ── Phase 9: Update behavioral profile ───────────────────────
- BehavioralProfiler.update(T.user_id, T, adjusted_score)
- RETURN FraudDecision(action, risk, adjusted_score, rules_fired,
- combo_descriptions, anomaly, graph_risk,
-llm_result, audit_trail)
+ // ── Phase 9: Update behavioral profile ───────────────────────
+ // [COLD START FIX] Dynamic alpha replaces hardcoded 0.10
+ // Hardens profile against EMA seasoning attacks on new accounts
+ SET alpha = get_dynamic_alpha(profile.txn_count)
+ // txn_count < 10  → alpha = 0.35  (very responsive, hard to poison)
+ // txn_count < 30  → alpha = 0.20  (settling)
+ // txn_count < 50  → alpha = 0.15  (approaching stable)
+ // txn_count >= 50 → alpha = 0.10  (standard — unchanged for WARM users)
+
+ BehavioralProfiler.update(T.user_id, T, adjusted_score, alpha)
+ // update internally uses:
+ // profile.avg_amount = (1-alpha) * profile.avg_amount + alpha * T.amount
+ // profile.stddev     = (1-alpha) * profile.stddev + alpha * ABS(T.amount - old_avg)
+
+ RETURN FraudDecision(
+   action, risk, adjusted_score,
+   rules_fired, combo_descriptions,
+   anomaly, graph_risk, llm_result,
+   audit_trail,
+   // [COLD START FIX] Four new fields added to FraudDecision:
+   behavioral_profile_tier   = tier.tier,
+   behavioral_profile_source = resolved.source,
+   behavioral_txn_count      = tier.txn_count,
+   behavioral_blend_weight   = tier.blend_weight
+ )
+
 END ALGORITHM
