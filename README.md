@@ -30,6 +30,34 @@ Implemented fraud modules:
 - Threshold analysis
 - Behaviour anomaly detection
 - Device anomaly detection
+# Fraud Detection Workflow
+
+```text
+User Transaction
+        │
+        ▼
+Transaction Validation
+        │
+        ▼
+Fraud Rule Engine
+ ├─ Velocity Analysis
+ ├─ Location Analysis
+ ├─ Threshold Analysis
+ ├─ Behaviour Analysis
+ └─ Device Analysis
+        │
+        ▼
+Risk Scoring Engine
+        │
+        ▼
+Decision Engine
+ ├─ ALLOW
+ ├─ REVIEW
+ └─ BLOCK
+        │
+        ▼
+Fraud Audit Logging
+```
 
 ## Risk Engine
 
@@ -314,6 +342,35 @@ Expected:
 
 ---
 
+# API Reference
+
+## Authentication
+
+| Method | Endpoint | Description |
+|----------|----------|----------|
+| POST | `/auth/register` | Register a new user |
+| POST | `/auth/login` | Authenticate user and obtain JWT token |
+
+## Accounts
+
+| Method | Endpoint | Description |
+|----------|----------|----------|
+| GET | `/accounts/me` | Retrieve accounts owned by the authenticated user |
+
+## Transactions
+
+| Method | Endpoint | Description |
+|----------|----------|----------|
+| POST | `/transactions/` | Create a transaction and run fraud analysis |
+
+## Development Utilities
+
+| Method | Endpoint | Description |
+|----------|----------|----------|
+| GET | `/docs` | Swagger UI |
+| GET | `/redoc` | ReDoc API documentation |
+
+
 # Current Development Status
 
 Current backend MVP is operational.
@@ -336,6 +393,34 @@ Planned next:
 - admin investigator dashboard
 
 ---
+
+# Contribution Guidelines
+
+Contributions are welcome.
+
+Before submitting a Pull Request:
+
+1. Fork the repository.
+2. Create a feature branch.
+3. Keep changes focused on a single feature or fix.
+4. Ensure the application starts successfully.
+5. Update documentation when introducing new functionality.
+6. Avoid committing secrets, credentials, or environment files.
+
+Recommended workflow:
+
+```bash
+git checkout -b feature/my-feature
+git commit -m "Add my feature"
+git push origin feature/my-feature
+```
+
+Then open a Pull Request describing:
+
+- What was changed
+- Why the change was needed
+- How the change was tested
+
 
 # Collaboration Workflow
 
